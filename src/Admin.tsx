@@ -997,7 +997,7 @@ export default function Admin({
                             });
                           }}>
                             <label>Original URL from invitation email
-                              <input required type="url" value={restoreInvite.link} onChange={event => setRestoreInvite({ id: invitation.id, link: event.target.value })} />
+                              <input required type="url" value={restoreInvite?.link || ""} onChange={event => setRestoreInvite({ id: invitation.id, link: event.target.value })} />
                             </label>
                             <button disabled={busy}>Save original link</button>
                           </form>}
