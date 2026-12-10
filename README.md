@@ -517,3 +517,24 @@ npx supabase db push --remote
 npx supabase functions deploy esign --no-verify-jwt --use-api
 ```
 This applies `202611220001_delete_drafts.sql`. Gmail reconnection additionally needs the owner authorization above.
+
+## Copy the original signing invitation URL
+
+Sent documents show **Copy invite URL** and **Resend invite** beside each pending signer.
+Email delivery and share-only delivery issue the same kind of invitation URL. Creating an email invitation now also returns its share URL; the owner can retrieve it again after reloading the document.
+Copying performs no renewal, sends no email, and changes neither the token nor its expiry.
+Resend emails the same token/link and extends its expiry to 72 hours from the reminder. Earlier emails continue to use that invitation. Signed participants and completed documents do not expose these actions.
+
+Invitation tokens are encrypted with AES-GCM, bound to session ID and token hash, and saved in a service-only vault in the same transaction that issues invitations. Public signing lookup still uses the token hash. The vault is not readable by anonymous or authenticated database clients; only the owner/admin Edge API returns the validated plaintext URL. Tokens and ciphertext are excluded from document detail and audit metadata.
+
+The encryption key derives from server-only `INVITATION_TOKEN_KEY`, falling back to the existing `SUPABASE_SERVICE_ROLE_KEY` when no separate key is configured. Keep the chosen key stable: changing it prevents recovery of existing vault entries until their original URL is restored using the new key. Never put either key in frontend variables.
+
+Older invitations created before this feature have hashes only. The app will ask the owner to paste the original URL from its email or previously saved share link once. The backend validates it against the current participant's hash and batch before encrypting it. This does not alter its token, expiry or signatures. A hash cannot be converted back into an original token; if the original URL is lost it cannot be recovered by this feature.
+
+Deploy migration `202612100001_invitation_token_vault.sql` and the matching Edge Function:
+```sh
+npx supabase link --project-ref nyjhgexemcxfncoepudy
+npx supabase db push --remote
+npx supabase functions deploy esign --no-verify-jwt --use-api
+```
+No new secret is required when using the existing service-role key. Check `APP_URL` before sending: all signing URLs use this configured base. The UI disables copying and reminders with unchanged links until the updated backend advertises `copyInvitation` support.

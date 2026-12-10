@@ -1,3 +1,4 @@
+import { encryptInviteToken, decryptInviteToken, tokenFromInviteUrl } from "../_shared/invite-token.ts";
 import { documentPdfFilename } from "../_shared/document-name.ts";
 import { signingDate, SIGNING_TIME_ZONE } from "../_shared/date.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.118.0";
@@ -31,6 +32,16 @@ const db = createClient(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"), {
 });
 const origin = env("APP_ORIGIN");
 const appUrl = env("APP_URL");
+const invitationSecret = () => Deno.env.get("INVITATION_TOKEN_KEY") || env("SUPABASE_SERVICE_ROLE_KEY");
+async function savedInviteToken(invitation: any) {
+  const { data, error } = await db.from("invitation_token_vault").select("ciphertext,token_hash").eq("session_id", invitation.id).maybeSingle();
+  if (error?.code === "42P01" || error?.code === "PGRST205") fail("Apply the invitation link storage migration before copying or resending invitations.", 409);
+  check(error);
+  if (!data || data.token_hash !== invitation.token_hash) return null;
+  try { return await decryptInviteToken(data.ciphertext, invitation.id, invitation.token_hash, invitationSecret()); }
+  catch { fail("The saved invitation could not be decrypted. Restore its original URL from the email; the existing link has not been changed.", 409); }
+}
+const inviteUrl = (token: string) => `${appUrl.replace(/\/$/, "")}/#/sign/${token}`;
 const cors = {
   "Access-Control-Allow-Origin": origin,
   "Access-Control-Allow-Headers":
@@ -589,7 +600,7 @@ Deno.serve(async (request) => {
       check(invitationError);
       return json({
         invitations: (invitations || []).filter(invitation => invitation.batch_id === doc.active_batch),
-        capabilities: { resendInvitation: true, pdfEditing: true, pdfPageRanges: true, draftAutosave: true, draftRestore: true, documentSigners: true },
+        capabilities: { copyInvitation: true, resendInvitation: true, pdfEditing: true, pdfPageRanges: true, draftAutosave: true, draftRestore: true, documentSigners: true },
         document: doc,
         audit: data,
         url:
@@ -602,27 +613,36 @@ Deno.serve(async (request) => {
               ),
       });
     }
-    if (body.action === "resend_invitation") {
+    if (["copy_invitation", "restore_invitation_link", "resend_invitation"].includes(body.action)) {
       if (doc.status !== "sent" || typeof body.sessionId !== "string") fail("Choose an unfinished invitation.", 409);
       const { data: invitation, error } = await db.from("signing_sessions").select("*").eq("id", body.sessionId).eq("document_id", doc.id).maybeSingle();
       check(error);
       if (!invitation || invitation.status !== "pending" || invitation.batch_id !== doc.active_batch) fail("This participant has signed or their invitation changed.", 409);
-      const delivery = body.delivery || invitation.delivery;
-      if (!["email", "share"].includes(delivery)) fail("Choose email or share link.");
-      const gmailToken = delivery === "email" ? await gmailAccessToken(gmailConfig(name => Deno.env.get(name))) : "";
-      const token = Array.from(crypto.getRandomValues(new Uint8Array(32))).map(value => value.toString(16).padStart(2, "0")).join("");
-      const renewed = await db.rpc("renew_signing_invitation", { p_document: doc.id, p_owner: user.id, p_session: invitation.id, p_expected_hash: invitation.token_hash, p_hash: await digest(token), p_delivery: delivery });
-      if (renewed.error?.code === "PGRST202") fail("Invitation renewal is not available in the database yet. Apply migration 202611020001.", 409);
+      if (body.action === "restore_invitation_link") {
+        let token: string;
+        try { token = tokenFromInviteUrl(body.link); } catch (error) { fail((error as Error).message); }
+        if (await digest(token!) !== invitation.token_hash) fail("That URL does not match this participant's current invitation. Nothing was changed.", 409);
+        const ciphertext = await encryptInviteToken(token!, invitation.id, invitation.token_hash, invitationSecret());
+        const result = await db.rpc("save_existing_invitation_token", { p_document: doc.id, p_owner: user.id, p_session: invitation.id, p_expected_hash: invitation.token_hash, p_ciphertext: ciphertext });
+        if (result.error) fail("Could not save this invitation URL. Apply the link storage migration and refresh before retrying.", 409);
+        return json({ link: inviteUrl(token!), expires_at: invitation.expires_at });
+      }
+      const token = await savedInviteToken(invitation);
+      if (!token) return json({ available: false, needsOriginalLink: true });
+      const link = inviteUrl(token);
+      if (body.action === "copy_invitation") return json({ link, expires_at: invitation.expires_at });
+      // A reminder extends this invitation, preserving its token and all previous emails.
+      // Check Gmail BEFORE modifying expiry, including invitations initially created as share links.
+      const gmailToken = await gmailAccessToken(gmailConfig(name => Deno.env.get(name)));
+      const renewed = await db.rpc("renew_signing_invitation", { p_document: doc.id, p_owner: user.id, p_session: invitation.id, p_expected_hash: invitation.token_hash, p_hash: invitation.token_hash, p_delivery: "email" });
       if (renewed.error) fail("The invitation changed or someone is signing. Refresh and try again shortly.", 409);
-      const link = `${appUrl.replace(/\/$/, "")}/#/sign/${token}`;
-      if (delivery === "share") return json({ link, expires_at: renewed.data.expires_at });
       try {
         const messageId = await sendGmail(gmailToken, invitation.recipient_email, doc.title, link, crypto.randomUUID(), fetch, true);
         await audit(doc.id, "reminder_accepted_by_provider", invitation.recipient_email, invitation.id, { message_id: messageId, expires_at: renewed.data.expires_at });
       } catch {
-        fail("The old link was replaced, but email delivery could not be confirmed. Use Resend invite again to create another fresh link.", 502);
+        fail("The invitation is still valid, but email delivery could not be confirmed. Copy its URL to share it, or retry the reminder.", 502);
       }
-      return json({ sent: true, expires_at: renewed.data.expires_at });
+      return json({ sent: true, link, expires_at: renewed.data.expires_at });
     }
     if (body.action === "download") {
       if (doc.status !== "completed" || !doc.signed_path)
@@ -676,7 +696,8 @@ Deno.serve(async (request) => {
           : "";
       const sessions = await Promise.all(signers.map(async signer => {
         const token = Array.from(crypto.getRandomValues(new Uint8Array(32))).map(value => value.toString(16).padStart(2, "0")).join("");
-        return { id: crypto.randomUUID(), signer_id: signer.id, name: signer.name, email: signer.email, token, hash: await digest(token) };
+        const id = crypto.randomUUID(), hash = await digest(token);
+        return { id, signer_id: signer.id, name: signer.name, email: signer.email, token, hash, ciphertext: await encryptInviteToken(token, id, hash, invitationSecret()) };
       }));
       const signedAt = new Date().toISOString(),
         attempt = crypto.randomUUID();
@@ -701,7 +722,7 @@ Deno.serve(async (request) => {
           upsert: false,
         });
       check(preparedError);
-      const { error } = await db.rpc("issue_document_sessions", {
+      const { error } = await db.rpc("issue_document_sessions_with_tokens", {
         p_document: doc.id, p_owner: user.id, p_revision: doc.draft_revision,
         p_source: doc.original_path, p_path: preparedPath, p_fields: fields,
         p_signers: signers, p_sessions: sessions.map(({ token: _token, ...session }) => session), p_delivery: delivery,
@@ -722,6 +743,7 @@ Deno.serve(async (request) => {
         },
       });
       if (error) {
+        if (error.code === "PGRST202") fail("Apply migration 202612100001 before sending invitations with recoverable links.", 409);
         // Leave an orphan on an ambiguous transaction response: never delete
         // a PDF that a committed invitation may already reference.
         fail(
@@ -729,7 +751,7 @@ Deno.serve(async (request) => {
           409,
         );
       }
-      const links = sessions.map(session => ({ name: session.name, email: session.email, link: `${appUrl.replace(/\/$/, "")}/#/sign/${session.token}` }));
+      const links = sessions.map(session => ({ name: session.name, email: session.email, link: inviteUrl(session.token) }));
       if (delivery === "share") return json({ links, link: links.length === 1 ? links[0].link : undefined, expires_at: new Date(Date.now()+72*3600000).toISOString() });
       try {
         for (const session of sessions) {
@@ -743,7 +765,7 @@ Deno.serve(async (request) => {
         if (result.error) console.error("Failed invitation batch needs operator review");
         throw error;
       }
-      return json({ sent: true });
+      return json({ sent: true, links, link: links.length === 1 ? links[0].link : undefined });
     }
     fail("Unknown action.", 404);
   } catch (e) {

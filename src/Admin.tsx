@@ -87,6 +87,8 @@ export default function Admin({
   const [shareLinks, setShareLinks] = useState<{ name: string; email: string; link: string }[]>([]);
   const [invitations, setInvitations] = useState<any[]>([]);
   const [resendAvailable, setResendAvailable] = useState(false);
+  const [copyInviteAvailable, setCopyInviteAvailable] = useState(false);
+  const [restoreInvite, setRestoreInvite] = useState<{ id: string; link: string }>();
   const [renewedLink, setRenewedLink] = useState<{ name: string; link: string }>();
   const [sidebarWidth, setSidebarWidth] = useState(400);
   const [zoomHost, setZoomHost] = useState<HTMLDivElement | null>(null);
@@ -377,6 +379,8 @@ export default function Admin({
       setAudit(data.audit);
       setInvitations(data.invitations || []);
       setResendAvailable(data.capabilities?.resendInvitation === true);
+      setCopyInviteAvailable(data.capabilities?.copyInvitation === true);
+      if (selected?.id !== id) { setRestoreInvite(undefined); setRenewedLink(undefined); }
       setRename(data.document.title);
       if (selected?.id !== id || selected.status !== "draft" || data.document.status !== "draft") {
         setSignature("");
@@ -949,26 +953,61 @@ export default function Admin({
                         <small>{invitation.status === "completed" ? "Signed" : invitation.status === "processing" ? "Signing in progress" : new Date(invitation.expires_at).getTime() <= Date.now() ? "Expired" : invitation.viewed_at ? "Viewed · awaiting signature" : "Awaiting signature"}</small>
                         {invitation.status === "pending" && <>
                           <small>Expires {new Date(invitation.expires_at).toLocaleString()}</small>
-                          <button type="button" className="secondary" disabled={busy} onClick={() => {
-                            if (!window.confirm(`Resend to ${invitation.signer_name || invitation.recipient_email}? Their old link will stop working and the new link will expire in 72 hours. Existing signatures will stay saved.`)) return;
-                            void task(async () => {
-                              let result;
-                              try { result = await api("resend_invitation", { documentId: selected.id, sessionId: invitation.id }); }
-                              catch (error) { await show(selected.id).catch(() => {}); throw error; }
-                              if (result.link) {
-                                setRenewedLink({ name: invitation.signer_name || invitation.recipient_email, link: result.link });
-                                setShareLinks(current => current.map(item => item.email === invitation.recipient_email ? { ...item, link: result.link } : item));
-                                setShare(current => current ? result.link : current);
+                          <div className="actions">
+                            <button type="button" className="secondary" disabled={busy || !copyInviteAvailable} onClick={() => void task(async () => {
+                              const result = await api("copy_invitation", { documentId: selected.id, sessionId: invitation.id });
+                              if (result.needsOriginalLink) {
+                                setRestoreInvite({ id: invitation.id, link: "" });
+                                setMessage("This older invitation was saved before link recovery was supported. Paste its original URL from the email below to enable copying. Its token and expiry will stay unchanged.");
+                                return;
                               }
-                              await show(selected.id);
-                              showCenteredNotice(result.link ? "New signing link created" : "Invitation resent");
-                              setMessage(result.link ? "New 72-hour link created. Share it with the named signer; the old link has expired." : "New 72-hour invitation sent. The previous link no longer works.");
+                              if (!result.link) throw new Error("The server did not return this invitation URL.");
+                              setRenewedLink({ name: invitation.signer_name || invitation.recipient_email, link: result.link });
+                              try { await navigator.clipboard.writeText(result.link); showCenteredNotice("Invite URL copied"); }
+                              catch { setMessage("Your invitation URL is shown below. Select and copy it, or use Copy link."); }
+                            })}>Copy invite URL</button>
+                            <button type="button" className="secondary" disabled={busy || !copyInviteAvailable} onClick={() => {
+                              if (!window.confirm(`Send a reminder to ${invitation.signer_name || invitation.recipient_email}? The same signing URL will be emailed again and its expiry extended to 72 hours from now. Existing signatures will stay saved.`)) return;
+                              void task(async () => {
+                                let result;
+                                try { result = await api("resend_invitation", { documentId: selected.id, sessionId: invitation.id }); }
+                                catch (error) { await show(selected.id).catch(() => {}); throw error; }
+                                if (result.needsOriginalLink) {
+                                  setRestoreInvite({ id: invitation.id, link: "" });
+                                  setMessage("Paste this older invitation's original URL below first. No email was sent and the existing link was not changed.");
+                                  return;
+                                }
+                                if (result.link) setRenewedLink({ name: invitation.signer_name || invitation.recipient_email, link: result.link });
+                                await show(selected.id);
+                                showCenteredNotice("Invitation resent");
+                                setMessage("Reminder sent with the same signing URL. Its expiry is now 72 hours from this reminder.");
+                              });
+                            }}>Resend invite</button>
+                          </div>
+                          {!copyInviteAvailable && <small>Update the esign backend to enable copying and reminders with the same invitation URL.</small>}
+                          {restoreInvite?.id === invitation.id && <form aria-label="Restore original invitation URL" onSubmit={event => {
+                            event.preventDefault();
+                            void task(async () => {
+                              const result = await api("restore_invitation_link", { documentId: selected.id, sessionId: invitation.id, link: restoreInvite.link });
+                              setRenewedLink({ name: invitation.signer_name || invitation.recipient_email, link: result.link });
+                              setRestoreInvite(undefined);
+                              setMessage("Original invitation URL saved. Copying is now available; its token and expiry were not changed.");
                             });
-                          }}>{invitation.delivery === "share" ? "Create new 72-hour link" : "Resend invite"}</button>
+                          }}>
+                            <label>Original URL from invitation email
+                              <input required type="url" value={restoreInvite.link} onChange={event => setRestoreInvite({ id: invitation.id, link: event.target.value })} />
+                            </label>
+                            <button disabled={busy}>Save original link</button>
+                          </form>}
                         </>}
                       </div>
                     ))}
-                    {renewedLink && <label>New signing link · {renewedLink.name}<input aria-label="Renewed signing link" readOnly value={renewedLink.link} onFocus={event => event.target.select()} /></label>}
+                    {renewedLink && <div>
+                      <label>Signing link · {renewedLink.name}<input aria-label="Signing invite URL" readOnly value={renewedLink.link} onFocus={event => event.target.select()} /></label>
+                      <button type="button" className="secondary" onClick={() => {
+                        void navigator.clipboard.writeText(renewedLink.link).then(() => showCenteredNotice("Invite URL copied")).catch(() => setMessage("Select the signing URL above and copy it manually."));
+                      }}>Copy link</button>
+                    </div>}
                   </section>
                 )}
 
