@@ -987,8 +987,10 @@ export default function Admin({
                           {!copyInviteAvailable && <small>Update the esign backend to enable copying and reminders with the same invitation URL.</small>}
                           {restoreInvite?.id === invitation.id && <form aria-label="Restore original invitation URL" onSubmit={event => {
                             event.preventDefault();
+                            const originalLink = restoreInvite?.link;
+                            if (!originalLink) return;
                             void task(async () => {
-                              const result = await api("restore_invitation_link", { documentId: selected.id, sessionId: invitation.id, link: restoreInvite.link });
+                              const result = await api("restore_invitation_link", { documentId: selected.id, sessionId: invitation.id, link: originalLink });
                               setRenewedLink({ name: invitation.signer_name || invitation.recipient_email, link: result.link });
                               setRestoreInvite(undefined);
                               setMessage("Original invitation URL saved. Copying is now available; its token and expiry were not changed.");

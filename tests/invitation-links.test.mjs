@@ -50,7 +50,7 @@ test("issuance stores ciphertext atomically; copying/importing preserves the tok
   await save(owner);
   const after=(await db.query("select * from public.signing_sessions")).rows[0];
   assert.equal(after.token_hash,before.token_hash);
-  assert.equal(after.expires_at,before.expires_at);
+  assert.equal(new Date(after.expires_at).getTime(),new Date(before.expires_at).getTime());
   assert.equal(after.status,before.status);
   await db.query("update public.signing_sessions set expires_at=now()-interval '1 hour' where id=$1",[sid]);
   await db.query("select public.renew_signing_invitation($1,$2,$3,$4,$4,'email')",[doc,owner,sid,hash]);
