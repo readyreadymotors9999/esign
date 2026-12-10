@@ -637,7 +637,7 @@ Deno.serve(async (request) => {
       const renewed = await db.rpc("renew_signing_invitation", { p_document: doc.id, p_owner: user.id, p_session: invitation.id, p_expected_hash: invitation.token_hash, p_hash: invitation.token_hash, p_delivery: "email" });
       if (renewed.error) fail("The invitation changed or someone is signing. Refresh and try again shortly.", 409);
       try {
-        const messageId = await sendGmail(gmailToken, invitation.recipient_email, doc.title, link, crypto.randomUUID(), fetch, true);
+        const messageId = await sendGmail(gmailToken, invitation.recipient_email, doc.title, link, crypto.randomUUID(), fetch, true, invitation.id);
         await audit(doc.id, "reminder_accepted_by_provider", invitation.recipient_email, invitation.id, { message_id: messageId, expires_at: renewed.data.expires_at });
       } catch {
         fail("The invitation is still valid, but email delivery could not be confirmed. Copy its URL to share it, or retry the reminder.", 502);

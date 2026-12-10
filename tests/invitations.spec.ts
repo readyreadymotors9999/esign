@@ -65,7 +65,7 @@ test("copying uses the emailed URL without renewal; reminders preserve it, and l
  await page.getByRole("button",{name:"Save original link"}).click();
  await expect(page.getByLabel("Signing invite URL",{exact:true})).toHaveValue(originalLegacy);
  expect(restores).toBe(1);expect(invitations[3].expires_at).toBe(expiry);expect(reminders).toBe(1);
- await page.reload();await page.getByRole("button",{name:/PDF Invitation test/}).click();
+ await page.reload();await expect(page.getByLabel("Document toolbar",{exact:true})).toBeVisible();
  await waiting.getByRole("button",{name:"Copy invite URL",exact:true}).click();
  await expect.poll(()=>page.evaluate(()=>(window as any).copiedInvite)).toBe(links.pending);
  doc.status="completed";doc.title="租车合同 - Yitong Ma";

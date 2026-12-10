@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { parsePageRange } from "../supabase/functions/_shared/page-range.ts";
-import * as pdfjs from "pdfjs-dist";
-import worker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
+import worker from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
 import type { Field } from "./api";
 import { signatureFieldKey } from "../supabase/functions/_shared/validation";
 import { Loading } from "./Loading";
@@ -166,6 +166,7 @@ export function Pdf({
   const [pdf, setPdf] = useState<pdfjs.PDFDocumentProxy>();
   const [allPagesReady, setAllPagesReady] = useState(false);
   const [error, setError] = useState("");
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [signer, setSigner] = useState<string>("company");
   useEffect(() => {
     if (signer !== "company" && !signerNames[signer]) setSigner("company");
@@ -213,6 +214,13 @@ export function Pdf({
     const task = pdfjs.getDocument({
       ...(cached ? { data: cached } : { url }),
       worker: getRendererWorker(),
+      cMapUrl: `${import.meta.env.BASE_URL}pdfjs/${pdfjs.version}/cmaps/`,
+      cMapPacked: true,
+      standardFontDataUrl: `${import.meta.env.BASE_URL}pdfjs/${pdfjs.version}/standard_fonts/`,
+      wasmUrl: `${import.meta.env.BASE_URL}pdfjs/${pdfjs.version}/wasm/`,
+      // Native image decoders / OffscreenCanvas vary across iOS Safari versions.
+      isImageDecoderSupported: false,
+      isOffscreenCanvasSupported: false,
     });
     task.promise
       .then((document) => {
@@ -236,7 +244,7 @@ export function Pdf({
       active = false;
       void task.destroy();
     };
-  }, [url, cacheKey, onReady]);
+  }, [url, cacheKey, onReady, loadAttempt]);
   const pageReady = useCallback(
     (page: number) => {
       rendered.current.add(page);
@@ -509,7 +517,11 @@ export function Pdf({
           zoomHost,
         )}
       <div className="pdf-pages">
-        {error && <p role="alert">{error}</p>}
+        {error && <div>
+          <p role="alert">{error}</p>
+          <button type="button" className="secondary" onClick={() => setLoadAttempt(value => value + 1)}>Retry PDF</button>{" "}
+          <a href={url} target="_blank" rel="noreferrer">Open PDF separately</a>
+        </div>}
         {!allPagesReady && !error && <Loading>Loading PDF…</Loading>}
         {pdf &&
           Array.from({ length: pdf.numPages }, (_, i) => (
@@ -733,49 +745,57 @@ function Page({
 
     pdf
       .getPage(page)
-      .then((p) => {
+      .then(async (p) => {
         if (cancelled || !canvas.current) return;
         const base = p.getViewport({ scale: 1 });
         setPageWidth((base.width * 96) / 72);
-        // Render at native display density, with a per-page canvas memory bound.
+        const mobile = navigator.maxTouchPoints > 0 || window.matchMedia("(pointer: coarse)").matches;
+        // Bound total mobile canvas use, including PDFs with many pages and high-DPR screens.
+        const budget = mobile ? Math.min(2_000_000, 12_000_000 / pdf.numPages) : 16_000_000;
         const scale = Math.min(
           pixelWidth / base.width,
-          Math.sqrt(16_000_000 / (base.width * base.height)),
+          Math.sqrt(budget / (base.width * base.height)),
           4096 / base.width,
           4096 / base.height,
         );
-        const viewport = p.getViewport({ scale });
-        setRatio(viewport.height / viewport.width);
-        // Each render owns its canvas, so a resize cannot race a cancelled render.
-        const surface = document.createElement("canvas");
-        surface.width = Math.ceil(viewport.width);
-        surface.height = Math.ceil(viewport.height);
-        render = p.render({ canvas: surface, viewport });
-        return render.promise.then(() => {
-          if (!cancelled && canvas.current) {
+        // Retry once at lower resolution if Safari rejects a canvas allocation/draw.
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if (cancelled || !canvas.current) return;
+          const viewport = p.getViewport({ scale: scale / (attempt + 1) });
+          setRatio(viewport.height / viewport.width);
+          const surface = document.createElement("canvas");
+          try {
+            surface.width = Math.ceil(viewport.width);
+            surface.height = Math.ceil(viewport.height);
+            render = p.render({ canvas: surface, viewport });
+            await render.promise;
+            if (cancelled || !canvas.current) return;
             canvas.current.width = surface.width;
             canvas.current.height = surface.height;
-            canvas.current.getContext("2d")!.drawImage(surface, 0, 0);
+            const context = canvas.current.getContext("2d");
+            if (!context) throw new Error("Canvas allocation unavailable");
+            context.drawImage(surface, 0, 0);
             if (bitmapKey) {
               const copy = document.createElement("canvas");
               copy.width = surface.width;
               copy.height = surface.height;
-              copy.getContext("2d")!.drawImage(surface, 0, 0);
-              rememberPageBitmap(
-                bitmapKey,
-                {
-                  canvas: copy,
-                  ratio: viewport.height / viewport.width,
-                  pageWidth: (base.width * 96) / 72,
-                },
-                generation,
-              );
+              const copyContext = copy.getContext("2d");
+              if (copyContext) {
+                copyContext.drawImage(surface, 0, 0);
+                rememberPageBitmap(bitmapKey, { canvas: copy, ratio: viewport.height / viewport.width, pageWidth: (base.width * 96) / 72 }, generation);
+              } else { copy.width = copy.height = 0; }
             }
             setPainted(true);
+            setRenderFailed(false);
             onRendered(page);
+            return;
+          } catch (error) {
+            if (cancelled || (error as Error)?.name === "RenderingCancelledException") return;
+            if (attempt === 1) throw error;
+          } finally {
+            surface.width = surface.height = 0;
           }
-          surface.width = surface.height = 0;
-        });
+        }
       })
       .catch((e) => {
         if (!cancelled && e?.name !== "RenderingCancelledException") {
@@ -786,6 +806,7 @@ function Page({
     return () => {
       cancelled = true;
       render?.cancel();
+      if (canvas.current) canvas.current.width = canvas.current.height = 0;
     };
   }, [pdf, page, pixelWidth, cacheKey, onRendered, onFailure]);
   function menuStyle(index: number) {

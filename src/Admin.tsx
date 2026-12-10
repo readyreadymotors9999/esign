@@ -41,10 +41,12 @@ async function confirmSignerRoster(documentId: string, expected: DocumentSigner[
 }
 export default function Admin({
   homeRequest,
+  documentId,
   cachedDocuments,
   onDocumentsChange,
 }: {
   homeRequest: number;
+  documentId?: string;
   cachedDocuments?: DocumentSummary[];
   onDocumentsChange: (documents: DocumentSummary[]) => void;
 }) {
@@ -243,6 +245,7 @@ export default function Admin({
   const canDiscard = !!history.current && (JSON.stringify(currentSnapshot()) !== JSON.stringify(history.current.entries.initial) || !!signature || dateApplied || rename !== selected?.title || email !== history.current.contact.email || first !== history.current.contact.first || last !== history.current.contact.last || recipientId !== history.current.contact.recipientId || delivery !== history.current.contact.delivery);
   const today = useSigningDate();
   const detailRequest = useRef(0);
+  const activeDocumentId = useRef<string | undefined>(undefined);
   const listRequest = useRef(0);
   const lastHomeRequest = useRef(homeRequest);
   useEffect(
@@ -261,6 +264,8 @@ export default function Admin({
       draftSaver.current = undefined;
       detailRequest.current++;
       setSelected(undefined);
+      activeDocumentId.current = undefined;
+      location.hash = "/";
       setUrl("");
       setRecipientEditor(false);
       setShowSignature(false);
@@ -271,8 +276,14 @@ export default function Admin({
     onDocumentsChange(remaining);
     setMessage("Draft deleted.");
   }
-  async function goHome() {
-    try { await draftSaver.current?.flush(); } catch (error) { setMessage((error as Error).message); return; }
+  async function goHome(updateAddress = true) {
+    try { await draftSaver.current?.flush(); } catch (error) {
+      setMessage((error as Error).message);
+      if (activeDocumentId.current) location.hash = `/documents/${activeDocumentId.current}`;
+      return;
+    }
+    activeDocumentId.current = undefined;
+    if (updateAddress && location.hash !== "#/") location.hash = "/";
     detailRequest.current++;
     setSelected(undefined);
     setShare("");
@@ -293,6 +304,25 @@ export default function Admin({
     lastHomeRequest.current = homeRequest;
     goHome();
   }, [homeRequest]);
+  useEffect(() => {
+    detailRequest.current++;
+    if (documentId === activeDocumentId.current) { if (!documentId) setOpeningDocument(false); return; }
+    if (!documentId) { if (activeDocumentId.current) void goHome(false); return; }
+    void task(async () => {
+      try { await draftSaver.current?.flush(); }
+      catch (error) {
+        if (activeDocumentId.current) location.hash = `/documents/${activeDocumentId.current}`;
+        throw error;
+      }
+      try { await show(documentId, false); }
+      catch (error) {
+        activeDocumentId.current = undefined;
+        setSelected(undefined);
+        setUrl("");
+        throw error;
+      }
+    });
+  }, [documentId]);
   async function refresh(silent = false) {
     const request = ++listRequest.current;
     if (!silent) setDocsLoading(true);
@@ -352,7 +382,7 @@ export default function Admin({
       setBusy(false);
     }
   }
-  async function show(id: string) {
+  async function show(id: string, updateAddress = true) {
     const request = ++detailRequest.current;
     setOpeningDocument(true);
     try {
@@ -370,7 +400,9 @@ export default function Admin({
         setLast("");
       }
       setRecipientEditor(false);
+      activeDocumentId.current = id;
       setSelected(data.document);
+      if (updateAddress && location.hash !== `#/documents/${id}`) location.hash = `/documents/${id}`;
       setFields(data.document.fields.map((field: Field) => ({ ...field, id: field.id || crypto.randomUUID() })));
       setDocumentSigners(data.document.signers || []);
       setAppliedSignatures(new Set());
@@ -390,6 +422,9 @@ export default function Admin({
       setDateApplied(false);
       setConsent(false);
       return true;
+    } catch (error) {
+      if (request !== detailRequest.current) return false;
+      throw error;
     } finally {
       if (request === detailRequest.current) setOpeningDocument(false);
     }
@@ -735,7 +770,7 @@ export default function Admin({
                 <button
                   className="secondary back-documents"
                   disabled={busy}
-                  onClick={goHome}
+                  onClick={() => void goHome()}
                 >
                   ← Back to documents
                 </button>

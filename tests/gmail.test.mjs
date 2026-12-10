@@ -146,3 +146,15 @@ test("temporary Google errors and OAuth client misconfiguration do not masquerad
   await assert.rejects(() => gmailAccessToken(config, async () => Response.json({error:"temporarily_unavailable"}, {status:503})), /Try again shortly/);
   await assert.rejects(() => gmailAccessToken(config, async () => Response.json({error:"invalid_client"}, {status:401})), /OAuth client/);
 });
+
+test("reminders reference the original invitation and retain its subject for email threading",()=>{
+ const decode=raw=>Buffer.from(raw,"base64url").toString("utf8");
+ const original=decode(invitationRaw("signer@example.com","Contract",link,"original-id"));
+ const reminder=decode(invitationRaw("signer@example.com","Contract",link,"reminder-id",true,"original-id"));
+ const subject=text=>text.slice(text.indexOf("Subject:"),text.indexOf("Message-ID:"));
+ assert.equal(subject(original),subject(reminder));
+ assert.match(reminder,/In-Reply-To: <esign-original-id@gmail.com>/);
+ assert.match(reminder,/References: <esign-original-id@gmail.com>/);
+ assert.match(reminder,/Message-ID: <esign-reminder-id@gmail.com>/);
+ assert.throws(()=>invitationRaw("signer@example.com","Contract",link,"id",true,"bad"+String.fromCharCode(13,10)+"Header"));
+});

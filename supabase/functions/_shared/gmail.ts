@@ -31,6 +31,7 @@ export function invitationRaw(
   link: string,
   invitationId: string,
   reminder = false,
+  originalInvitationId?: string,
 ): string {
   const to = emailAddress(email),
     url = new URL(link);
@@ -38,6 +39,8 @@ export function invitationRaw(
     throw new GmailError("Invalid signing URL.");
   if (!/^[a-zA-Z0-9-]+$/.test(invitationId))
     throw new GmailError("Invalid invitation ID.");
+  if (originalInvitationId && !/^[a-zA-Z0-9-]+$/.test(originalInvitationId))
+    throw new GmailError("Invalid original invitation ID.");
   const boundary = `esign-${invitationId}`;
   const text = `${reminder ? "Reminder: " : ""}Ready Ready Motors, Inc. invites you to review and sign ${title}.\n\nLichen Wang has already signed.\n\n${link}\n\nThis private link expires in 72 hours and can be used to sign once. Do not forward it. If you did not expect this message, contact the sender.`;
   const html = `<h2>${reminder ? "Signature reminder" : "Ready Ready Motors, Inc."}</h2><p>Lichen Wang has signed <strong>${escapeHtml(title)}</strong>. Please review and add your signature.</p><p><a href="${escapeHtml(link)}">Review and sign document</a></p><p>Your private link expires in 72 hours and can be used to sign once. Do not forward it.</p>`;
@@ -45,8 +48,12 @@ export function invitationRaw(
     `From: Ready Ready Motors <${GMAIL_SENDER}>`,
     `To: ${to}`,
     `Reply-To: ${GMAIL_SENDER}`,
-    `Subject: ${encodedSubject(reminder ? `Reminder: ${title} — signature requested` : "Ready Ready Motors — document ready to sign")}`,
+    `Subject: ${encodedSubject(reminder && !originalInvitationId ? `Reminder: ${title} — signature requested` : "Ready Ready Motors — document ready to sign")}`,
     `Message-ID: <esign-${invitationId}@gmail.com>`,
+    ...(originalInvitationId ? [
+      `In-Reply-To: <esign-${originalInvitationId}@gmail.com>`,
+      `References: <esign-${originalInvitationId}@gmail.com>`,
+    ] : []),
     `Date: ${new Date().toUTCString()}`,
     "MIME-Version: 1.0",
     `Content-Type: multipart/alternative; boundary="${boundary}"`,
@@ -128,6 +135,7 @@ export async function sendGmail(
   invitationId: string,
   request: typeof fetch = fetch,
   reminder = false,
+  originalInvitationId?: string,
 ): Promise<string> {
   const r = await request(
     "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
@@ -138,7 +146,7 @@ export async function sendGmail(
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        raw: invitationRaw(email, title, link, invitationId, reminder),
+        raw: invitationRaw(email, title, link, invitationId, reminder, originalInvitationId),
       }),
       signal: AbortSignal.timeout(20000),
     },

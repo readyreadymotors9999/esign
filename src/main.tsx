@@ -140,6 +140,7 @@ function App() {
             <Admin
               key={session.user.id}
               homeRequest={homeVersion}
+              documentId={/^#\/documents\/([0-9a-f-]{36})$/i.exec(hash)?.[1]}
               cachedDocuments={
                 documentCache?.owner === session.user.id
                   ? documentCache.documents

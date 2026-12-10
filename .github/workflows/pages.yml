@@ -21,8 +21,8 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run check:edge
-      - run: npx playwright install --with-deps chromium
-      - run: npx playwright test tests/invitations.spec.ts
+      - run: npx playwright install --with-deps chromium webkit
+      - run: npx playwright test tests/invitations.spec.ts tests/document-routing.spec.ts tests/pdf-mobile.spec.ts
       - run: npm run build
         env:
           BASE_PATH: /${{ github.event.repository.name }}/
