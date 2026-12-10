@@ -18,6 +18,7 @@ import { SignatureDialog } from "./SignatureDialog";
 import { useSigningDate } from "./useSigningDate";
 import { signatureFieldKey } from "../supabase/functions/_shared/validation";
 import "./style.css";
+import esignLogo from "./assets/esign-logo.png";
 function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -92,7 +93,7 @@ function App() {
         >
           <img
             className="brand-logo"
-            src={`${import.meta.env.BASE_URL}esign-icon.png`}
+            src={esignLogo}
             alt="Ready Ready eSign logo"
             width={54}
             height={54}
