@@ -4,6 +4,21 @@ import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
 import { readFile, mkdir, open } from "node:fs/promises";
 import { resolve, dirname } from "node:path";
 import { pathToFileURL } from "node:url";
+export class GmailConnectionError extends Error {}
+export function connectionErrorMessage(error) {
+  if (error instanceof GmailConnectionError) return error.message;
+  const messages = {
+    ENOENT: "Credentials file or output directory not found. Check the --client and --output paths.",
+    EEXIST: "The output file already exists. Choose a new --output filename.",
+    EACCES: "Permission denied while reading credentials or saving the output file.",
+    EPERM: "The operating system blocked file access. Check file permissions.",
+    EADDRINUSE: "Could not start the local authorization callback. Try running the helper again.",
+  };
+  if (messages[error?.code]) return messages[error.code];
+  if (error instanceof SyntaxError) return "Could not parse JSON. Check the downloaded credentials file and retry.";
+  if (error?.name === "TimeoutError" || error?.name === "AbortError") return "A Google request timed out. Check your network and retry.";
+  return "A network or unexpected error occurred. Check connectivity to Google and retry. No credentials were printed.";
+}
 const sender = "readyreadymotors9999@gmail.com";
 export const scope = "openid email https://www.googleapis.com/auth/gmail.send";
 export function authorizationUrl(clientId, redirectUri, state, challenge) {
@@ -34,7 +49,7 @@ export async function connectGmail(clientPath, outputPath) {
     await readFile(resolve(clientPath), "utf8"),
   ).installed;
   if (!config?.client_id || !config?.client_secret)
-    throw new Error("Use a Google OAuth Desktop app credentials JSON file.");
+    throw new GmailConnectionError("Use a Google OAuth Desktop app credentials JSON file.");
   const output = resolve(outputPath),
     verifier = randomBytes(32).toString("base64url"),
     challenge = createHash("sha256").update(verifier).digest("base64url"),
@@ -54,7 +69,7 @@ export async function connectGmail(clientPath, outputPath) {
   try {
     const code = await new Promise((yes, no) => {
       const timer = setTimeout(
-        () => no(new Error("Authorization timed out. Run the helper again.")),
+        () => no(new GmailConnectionError("Authorization timed out. Run the helper again.")),
         5 * 60 * 1000,
       );
       server.on("request", (req, res) => {
@@ -74,7 +89,7 @@ export async function connectGmail(clientPath, outputPath) {
         clearTimeout(timer);
         if (url.searchParams.has("error") || !url.searchParams.get("code")) {
           res.end("Authorization was not granted.");
-          no(new Error("Google authorization was not granted."));
+          no(new GmailConnectionError("Google authorization was not granted."));
           return;
         }
         res.end(
@@ -83,6 +98,7 @@ export async function connectGmail(clientPath, outputPath) {
         yes(url.searchParams.get("code"));
       });
     });
+    console.log("Authorization received. Exchanging the code with Google…");
     const response = await fetch("https://oauth2.googleapis.com/token", {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -96,13 +112,19 @@ export async function connectGmail(clientPath, outputPath) {
       }),
       signal: AbortSignal.timeout(20000),
     });
-    if (!response.ok)
-      throw new Error(
-        "Google token exchange failed. Check the client and try again.",
-      );
+    if (!response.ok) {
+      const problem = await response.json().catch(() => ({}));
+      const reasons = {
+        invalid_client: "Google rejected the OAuth client ID/secret (invalid_client). Use the newly downloaded Desktop JSON with its matching enabled secret.",
+        invalid_grant: "Google rejected the authorization code (invalid_grant). Start the helper again and use only its newest link.",
+        unauthorized_client: "Google rejected this OAuth client type (unauthorized_client). Use Desktop app credentials.",
+        access_denied: "Google denied the authorization request (access_denied). Check the account's test-user access and permissions.",
+      };
+      throw new GmailConnectionError(reasons[problem.error] || `Google token exchange failed (HTTP ${response.status}). Check the client configuration and retry.`);
+    }
     const token = await response.json();
     if (!token.refresh_token || !token.access_token)
-      throw new Error(
+      throw new GmailConnectionError(
         "No offline refresh token returned. Revoke this app in Google Account connections and authorize again.",
       );
     if (
@@ -110,7 +132,8 @@ export async function connectGmail(clientPath, outputPath) {
         ?.split(" ")
         .includes("https://www.googleapis.com/auth/gmail.send")
     )
-      throw new Error("Gmail sending permission was not granted.");
+      throw new GmailConnectionError("Gmail sending permission was not granted.");
+    console.log("Token exchange succeeded. Verifying the sending account…");
     const identity = await fetch(
       "https://openidconnect.googleapis.com/v1/userinfo",
       {
@@ -119,13 +142,14 @@ export async function connectGmail(clientPath, outputPath) {
       },
     );
     if (!identity.ok)
-      throw new Error("Could not verify the authorized account.");
+      throw new GmailConnectionError("Could not verify the authorized account.");
     const profile = await identity.json();
     if (
       profile.email?.toLowerCase() !== sender ||
       profile.email_verified !== true
     )
-      throw new Error("Authorize only " + sender + ".");
+      throw new GmailConnectionError("Authorize only " + sender + ".");
+    console.log("Sending account verified. Saving credentials locally…");
     await mkdir(dirname(output), { recursive: true, mode: 0o700 });
     // wx refuses to overwrite an existing secret file. Values are never logged.
     const handle = await open(output, "wx", 0o600);
@@ -171,9 +195,9 @@ if (
     );
     process.exitCode = 1;
   } else
-    connectGmail(client, output).catch(() => {
+    connectGmail(client, output).catch((error) => {
       console.error(
-        "Gmail connection failed. Check the selected account, client configuration, output path and consent settings, then retry. No credentials were printed.",
+        "Gmail connection failed: " + connectionErrorMessage(error),
       );
       process.exitCode = 1;
     });
