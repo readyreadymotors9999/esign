@@ -1848,3 +1848,7 @@ summary:focus-visible,
 .document-menu-items button { width: 100%; white-space: nowrap; }
 .gmail-settings { margin-bottom: 24px; padding: 24px; }
 .gmail-settings pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.completed-document-actions { margin: 16px 0; }
+.completed-document-actions p { font-size: 12px; line-height: 1.5; margin: 0 0 12px; }
+.completed-document-actions > button { width: 100%; }

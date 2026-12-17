@@ -780,6 +780,35 @@ export default function Admin({
                     {documentStatus(selected)}
                   </span>
                 </div>
+                {selected.status === "completed" && (
+                  <section className="completed-document-actions" aria-label="Completed document">
+                    <p>All participants have signed. Download the complete PDF with every signature.</p>
+                    <button
+                      disabled={busy}
+                      onClick={() =>
+                        task(async () => {
+                          const data = await api("download", {
+                            documentId: selected.id,
+                          });
+                          const r = await fetch(data.url);
+                          if (!r.ok) throw new Error("Download failed");
+                          const objectUrl = URL.createObjectURL(await r.blob()),
+                            a = document.createElement("a");
+                          a.href = objectUrl;
+                          a.download = documentPdfFilename(selected.title);
+                          a.click();
+                          setTimeout(
+                            () => URL.revokeObjectURL(objectUrl),
+                            1000,
+                          );
+                        })
+                      }
+                    >
+                      ↓ Download signed PDF
+                    </button>
+
+                  </section>
+                )}
                 {selected.status === "draft" && (
                   <>
                     <form
@@ -1366,31 +1395,6 @@ export default function Admin({
                       }
                     >
                       Edit document & resend
-                    </button>
-                  )}
-                  {selected.status === "completed" && (
-                    <button
-                      disabled={busy}
-                      onClick={() =>
-                        task(async () => {
-                          const data = await api("download", {
-                            documentId: selected.id,
-                          });
-                          const r = await fetch(data.url);
-                          if (!r.ok) throw new Error("Download failed");
-                          const objectUrl = URL.createObjectURL(await r.blob()),
-                            a = document.createElement("a");
-                          a.href = objectUrl;
-                          a.download = documentPdfFilename(selected.title);
-                          a.click();
-                          setTimeout(
-                            () => URL.revokeObjectURL(objectUrl),
-                            1000,
-                          );
-                        })
-                      }
-                    >
-                      ↓ Download signed PDF
                     </button>
                   )}
                   <div className="audit">

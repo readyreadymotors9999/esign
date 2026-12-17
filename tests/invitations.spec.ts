@@ -71,6 +71,8 @@ test("copying uses the emailed URL without renewal; reminders preserve it, and l
  doc.status="completed";doc.title="租车合同 - Yitong Ma";
  await page.goto("/");await page.getByRole("button",{name:/PDF 租车合同 - Yitong Ma/}).click();
  await expect(page.getByRole("button",{name:"Copy invite URL",exact:true})).toHaveCount(0);
- const downloaded=page.waitForEvent("download");await page.getByRole("button",{name:/Download signed PDF/}).click();
+ const downloadButton=page.getByLabel("Document toolbar",{exact:true}).getByRole("button",{name:/Download signed PDF/});
+ await expect(downloadButton).toBeInViewport();
+ const downloaded=page.waitForEvent("download");await downloadButton.click();
  expect((await downloaded).suggestedFilename()).toBe("租车合同 - Yitong Ma.pdf");
 });
